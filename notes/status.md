@@ -1,0 +1,70 @@
+# Status (2026-11-27)
+
+`CLAUDE.md` has the decisions, what's ruled out and the rules; `notes/plan.md` has the
+design (and, at the end, what changed while building); `notes/spikes.md` has the
+measurements behind it.
+
+## State
+
+- Implemented: every command in the plan (`add remove list apply check doctor run
+  uninstall`), the static handler, `dist/arch/PKGBUILD` and both pacman hooks, README.
+- Tests, all passing:
+  - `just test`: 20 unit tests.
+  - `just ns-test`: 67 end-to-end checks, unprivileged. Also passes against the
+    makepkg-built binaries (`tests/ns-test.sh test dist/arch/src/target/x86_64-unknown-linux-gnu/release`).
+  - `just lint`: clippy `-D warnings`, rustfmt, shellcheck, shfmt.
+  - `just arch-build`: builds `dist/arch/muzzle-0.1.0-1-x86_64.pkg.tar.zst`; `check()`
+    fails if either binary has a PT_INTERP.
+- Numbers: `pnpm --version` takes 8.2 ms natively and 12.8 ms through muzzle (`just bench`,
+  +4.6 ms; the target was under 5 ms). `doctor`, including the collision scan of 347k files,
+  takes 0.16 s (it was 0.71 s single-threaded). `pacman -Qqo` costs 66 ms of that.
+- The system-wide test below passed on an Arch Linux machine (kernel 7.3.6, pnpm 12.23.0).
+
+## System-wide test (2026-11-27, passed)
+
+Setup, as root: install the package (`pacman -U` of the `just arch-build` output), then
+`muzzle add pnpm --binary /usr/bin/pnpm --template pnpm` and `muzzle apply`. That wrote
+compiled.json and the binfmt.d conf and registered `muzzle-pnpm`; the kernel lists the
+flags as `OFT`. Everything after that ran unprivileged:
+
+- `muzzle doctor`: all ok, rc 0. `muzzle check`: in sync, rc 0.
+- In a git project: `pnpm --version` works. `pnpm run` gets a tmpfs `$HOME`: a write to it
+  succeeds but never reaches the real home (checked from outside). Only the project, the
+  pnpm store and cache are writable; `.git` is read-only. `exec -a weird` and a full copy
+  elsewhere are sandboxed too.
+- In `~`: refused, rc 126 ("contains your home folder").
+- `pnpm --version` through muzzle: 12.5 ms ± 0.4 (hyperfine).
+- Rootless Docker, `archlinux:latest`, host `/usr/bin/pnpm` bind-mounted (the container's
+  user namespace isn't the host's): passes through. Default seccomp goes through
+  `ld-linux-x86-64.so.2`; `seccomp=unconfined` runs `/usr/bin/pnpm` directly.
+- Reboot: `systemd-binfmt` re-registered `muzzle-pnpm` from `/etc/binfmt.d` with `TF`
+  (shown as `OFT`); doctor ok, still sandboxed.
+- Pacman hook and re-pin: a rebuilt package reinstalled with `pacman -U` (same version; a
+  reinstall still triggers the hook). The hook rewrote compiled.json with the new handler
+  inode; doctor shows no "handler pin" failure, check in sync, pnpm sandboxed. Which file
+  the kernel's `F` entry holds open isn't observable; the evidence is that `apply` records
+  the new FileId in the same run that re-registers.
+- Fail closed: with compiled.json moved away, `pnpm --version` and `/usr/bin/pnpm` exit 126
+  ("compiled.json is missing; run `sudo muzzle apply`"); doctor warns and fails the profile.
+
+Recovery if something goes wrong: `echo -1 | sudo tee /proc/sys/fs/binfmt_misc/muzzle-pnpm`
+(until the next apply or boot), or `sudo muzzle uninstall`.
+
+## How ns-test works (if it breaks)
+
+The script re-execs itself in `unshare --user --map-root-user --mount` (U1). It overlays
+`/etc` and `/var/lib` so it can create `/etc/muzzle` and `/var/lib/muzzle`, and bind-mounts
+scratch copies over `/etc/passwd` (uid 0's home becomes `target/ns-test/home`) and
+`/etc/binfmt.d`. Overlay copy-up of existing files fails, because the real root's files are
+unmapped in U1. It mounts a private binfmt_misc and runs `muzzle --handler <built handler>
+apply`. Nested `bwrap --unshare-user --dev-bind / /` stands in for a container, and
+`--disable-userns` stands in for Docker's seccomp (the ld.so fallback). The XDG_* variables
+are unset, because the caller's real values point outside the scratch home.
+
+## Open issues
+
+- The hook runs `apply` (about 0.2 s) after every transaction touching `/usr` or `/opt`.
+- The sandbox hides qemu's entries too, so foreign-arch binaries don't run inside it.
+- The binary's fd (AT_EXECFD) stays open in the sandboxed process. It's read-only and
+  harmless, but undocumented.
+- Not tested: a real `docker build` (only `docker run`).

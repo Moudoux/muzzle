@@ -1,0 +1,14 @@
+# Re-register when a protected binary's header changed (an upgrade), and re-pin the handler
+# when muzzle itself is upgraded (the F flag keeps the old file open). Does nothing until
+# muzzle has been configured.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/*
+Target = opt/*
+
+[Action]
+Description = Updating muzzle's binfmt_misc entries...
+When = PostTransaction
+Exec = /usr/bin/muzzle apply --quiet --if-configured

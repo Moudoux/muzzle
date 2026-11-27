@@ -1,0 +1,70 @@
+# Local package for muzzle. Build from this directory with `makepkg -si`.
+#
+# This lives in dist/arch/ rather than the project root because makepkg uses a src/
+# directory next to the PKGBUILD as its build area: in the root, that would be the
+# project's own src/.
+#
+# Installing the package registers nothing. Profiles go in /etc/muzzle/profiles, then
+# `sudo muzzle apply` registers them.
+
+pkgname=muzzle
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Force chosen binaries to always run inside a bubblewrap sandbox, via binfmt_misc"
+arch=(x86_64)
+url="https://github.com/Moudoux/muzzle"
+license=(MIT)
+# Both binaries are static (static glibc), so there is no glibc runtime dependency.
+depends=(bubblewrap)
+makedepends=(cargo)
+checkdepends=(binutils)
+# makepkg's LTO adds -flto to CFLAGS. Cargo's own LTO (Cargo.toml) still
+# applies.
+options=(!lto)
+
+_root="$startdir/../.."
+_target=x86_64-unknown-linux-gnu
+
+prepare() {
+  cd "$_root"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$_target"
+}
+
+build() {
+  cd "$_root"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  # makepkg exports RUSTFLAGS, which replaces .cargo/config.toml's target rustflags, so
+  # add crt-static here too. build.target is set, so this skips build scripts and proc
+  # macros.
+  export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$_root"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$srcdir/target"
+  export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+  cargo test --frozen
+  # With the F flag the handler runs inside containers: it must not need a loader.
+  local bin
+  for bin in muzzle muzzle-handler; do
+    if readelf -l "$srcdir/target/$_target/release/$bin" | grep -q 'program interpreter'; then
+      echo "$bin is dynamically linked" >&2
+      return 1
+    fi
+  done
+}
+
+package() {
+  local rel="$srcdir/target/$_target/release"
+  install -Dm755 "$rel/muzzle" "$pkgdir/usr/bin/muzzle"
+  install -Dm755 "$rel/muzzle-handler" "$pkgdir/usr/lib/muzzle/muzzle-handler"
+  install -Dm644 "$_root/dist/arch/muzzle.hook" "$pkgdir/usr/share/libalpm/hooks/muzzle.hook"
+  install -Dm644 "$_root/dist/arch/muzzle-remove.hook" "$pkgdir/usr/share/libalpm/hooks/muzzle-remove.hook"
+  install -Dm644 -t "$pkgdir/usr/share/muzzle/templates/" "$_root"/templates/*.toml
+  install -Dm644 "$_root/README.md" "$pkgdir/usr/share/doc/muzzle/README.md"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/muzzle/LICENSE"
+}

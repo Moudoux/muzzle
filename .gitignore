@@ -1,0 +1,5 @@
+/target
+/dist/arch/src
+/dist/arch/pkg
+/dist/arch/*.pkg.tar.*
+/CLAUDE.local.md

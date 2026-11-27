@@ -1,0 +1,23 @@
+# muzzle profile for pnpm. Install with `sudo muzzle add pnpm --template pnpm`, then
+# `sudo muzzle apply`. Omitted keys use muzzle's defaults (see the README).
+
+binary = "/usr/bin/pnpm"     # the file whose 64-byte header is registered
+
+project = "git"              # "git" (repository top level, else cwd) | "cwd"
+network = true
+git_readonly = true          # <project>/.git read-only (a planted hook would run unsandboxed)
+in_container = "passthrough" # "passthrough" | "sandbox" | "deny"
+
+[home]                       # $HOME is an empty tmpfs; only these come through
+bind        = ["$XDG_DATA_HOME/pnpm/store", "$XDG_CACHE_HOME/pnpm"]
+ro_bind_try = ["$XDG_CONFIG_HOME/pnpm"]
+create      = ["$XDG_DATA_HOME/pnpm/store", "$XDG_CACHE_HOME/pnpm"]
+
+[system]                     # /usr, /proc, /dev, tmpfs /tmp and /run are always there
+etc         = ["resolv.conf", "hosts", "nsswitch.conf", "passwd", "group",
+               "localtime", "ssl", "ca-certificates"]
+ro_bind_try = ["/run/systemd/resolve"]
+
+[env]                        # cleared; HOME and XDG_{DATA,CACHE,CONFIG}_HOME are always set
+pass = ["TERM", "COLORTERM", "LANG", "LC_ALL", "NO_COLOR", "FORCE_COLOR"]
+set  = { PATH = "/usr/local/bin:/usr/bin" }

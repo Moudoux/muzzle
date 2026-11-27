@@ -1,0 +1,11 @@
+# Both binaries are static (static glibc). The handler must be: with the F flag the kernel
+# runs it inside containers that may have no host glibc.
+#
+# Setting build.target means the rustflags below apply only to the target, not to build
+# scripts and proc macros (serde_derive, clap_derive), which can't be built with crt-static.
+# Outputs therefore land in target/x86_64-unknown-linux-gnu/.
+[build]
+target = "x86_64-unknown-linux-gnu"
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,10 @@
+# Unregister muzzle's entries before the handler is removed. Profiles are kept.
+[Trigger]
+Operation = Remove
+Type = Package
+Target = muzzle
+
+[Action]
+Description = Removing muzzle's binfmt_misc entries...
+When = PreTransaction
+Exec = /usr/bin/muzzle uninstall --quiet
