@@ -187,6 +187,19 @@ These all fit the threat model above:
 The sandbox hides all of the system's binfmt_misc entries, not just muzzle's, so qemu's are
 hidden too: foreign-architecture binaries can't run inside a muzzled pnpm.
 
+## Side effect: an open descriptor for the binary
+
+The sandboxed process inherits a read-only file descriptor (fd 3, from the kernel's
+`AT_EXECFD`) for its own binary: bwrap execs it as `/proc/self/fd/3`, so it can't be
+close-on-exec. It gives no access beyond reading a binary the process already runs, but
+tools that list open files will show it.
+
+## Cost of the pacman hook
+
+After each transaction that touches `/usr` or `/opt`, the hook runs `muzzle apply`, about
+0.17 s. Most of that is the scan for other files with a protected binary's header, which a
+newly installed package could add, so the hook doesn't skip it.
+
 ## Recovery
 
 If a sandboxed binary breaks something you need, remove the entry:

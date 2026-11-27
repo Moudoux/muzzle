@@ -37,6 +37,11 @@ flags as `OFT`. Everything after that ran unprivileged:
 - Rootless Docker, `archlinux:latest`, host `/usr/bin/pnpm` bind-mounted (the container's
   user namespace isn't the host's): passes through. Default seccomp goes through
   `ld-linux-x86-64.so.2`; `seccomp=unconfined` runs `/usr/bin/pnpm` directly.
+- `docker build` (rootless buildx builder, a byte-identical pnpm copied in): `RUN pnpm`
+  passes through via `ld-linux-x86-64.so.2`, since buildkit's seccomp blocks nested user
+  namespaces.
+- OpenSnitch still sees the sandboxed process as `/usr/bin/pnpm`, so a rule on
+  `process.path` keeps matching (`pnpm view` reached the registry).
 - Reboot: `systemd-binfmt` re-registered `muzzle-pnpm` from `/etc/binfmt.d` with `TF`
   (shown as `OFT`); doctor ok, still sandboxed.
 - Pacman hook and re-pin: a rebuilt package reinstalled with `pacman -U` (same version; a
@@ -61,10 +66,9 @@ apply`. Nested `bwrap --unshare-user --dev-bind / /` stands in for a container, 
 `--disable-userns` stands in for Docker's seccomp (the ld.so fallback). The XDG_* variables
 are unset, because the caller's real values point outside the scratch home.
 
-## Open issues
+## Known limits (documented in the README, kept on purpose; see CLAUDE.md, "Ruled out")
 
-- The hook runs `apply` (about 0.2 s) after every transaction touching `/usr` or `/opt`.
+- The hook runs `apply` (about 0.17 s, mostly the collision scan) after every transaction
+  touching `/usr` or `/opt`.
 - The sandbox hides qemu's entries too, so foreign-arch binaries don't run inside it.
-- The binary's fd (AT_EXECFD) stays open in the sandboxed process. It's read-only and
-  harmless, but undocumented.
-- Not tested: a real `docker build` (only `docker run`).
+- The binary's fd (AT_EXECFD, fd 3) stays open, read-only, in the sandboxed process.

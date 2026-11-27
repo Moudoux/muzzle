@@ -1,0 +1,44 @@
+# Lint, unit tests, and a release build that must produce static binaries.
+# `just ns-test` isn't run here: it needs binfmt_misc's T flag and unprivileged user
+# namespaces with their own binfmt_misc, which GitHub's Ubuntu runners don't reliably have.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends just shellcheck shfmt
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - name: Lint
+        run: just lint
+
+      - name: Unit tests
+        run: just test
+
+      - name: Static release build
+        run: |
+          just build
+          for b in muzzle muzzle-handler; do
+            f=target/x86_64-unknown-linux-gnu/release/$b
+            if readelf -lW "$f" | grep -q INTERP; then
+              echo "$f is dynamically linked" >&2
+              exit 1
+            fi
+          done

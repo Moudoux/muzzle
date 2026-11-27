@@ -55,6 +55,14 @@ awk -F: -v OFS=: -v h="$HOMEDIR" '$3 == 0 { $6 = h } { print }' /etc/passwd >"$S
 mount --bind "$S/passwd" /etc/passwd
 mkdir -p "$S/binfmt.d"
 mount --bind "$S/binfmt.d" /etc/binfmt.d
+# On a host where muzzle is installed, its directories exist too: hide them behind empty
+# scratch ones, so the test neither trips over their ownership nor sees the host's state.
+for d in /etc/muzzle /var/lib/muzzle; do
+    if [ -d "$d" ]; then
+        mkdir -p "$S/hide$d"
+        mount --bind "$S/hide$d" "$d"
+    fi
+done
 unset XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_HOME
 echo marker >"$HOMEDIR/outside-marker"
 

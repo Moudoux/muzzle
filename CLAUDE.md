@@ -21,6 +21,9 @@ against code already running as the user. Say so plainly; don't oversell it.
   a user namespace with overlays on `/etc` and `/var/lib`; see `tests/ns-test.sh`),
   `just lint` (clippy `-D warnings`, rustfmt, shellcheck, shfmt). All pass. `just arch-build`
   builds the package, and its `check()` refuses a dynamically linked handler.
+- CI (`.github/workflows/ci.yml`, Ubuntu 24.04): `just lint`, `just test`, and a release build
+  that must be static. No ns-test there (no `T` flag or binfmt_misc in a userns on the
+  runners). Run `actionlint` after changing it.
 - `just bench`: `pnpm --version` takes 8.2 ms natively and 12.8 ms through muzzle (+4.6 ms;
   the target was under 5 ms).
 - The system-wide test passed on a live Arch system (2026-11-27): doctor/check, the sandbox
@@ -78,16 +81,22 @@ against code already running as the user. Say so plainly; don't oversell it.
 - Skipping bwrap and doing the mounts in the handler (saves about 3–4 ms; not worth giving up
   bwrap's audited setup).
 - An mtime cache for the collision scan (the parallel stat-only scan is fast enough).
+- Narrowing the pacman hook or skipping the collision scan in it: a new package could add a
+  file with a protected header; the hook costs about 0.17 s (README, "Cost of the pacman hook").
+- Re-registering qemu's entries inside the sandbox: the handler would have to map itself to
+  uid 0 to write the private instance's `register`, for a rare need. Documented instead.
+- Closing fd 3 (AT_EXECFD) in the sandboxed process: bwrap execs `/proc/self/fd/3`, so it
+  can't be close-on-exec. Documented in the README.
 - Overlay copy-up to fake `/etc/passwd` and `/etc/binfmt.d` in ns-test: existing lower
   files keep the real root's unmapped ownership, so the test bind-mounts copies over them.
+  The same goes for `/etc/muzzle` and `/var/lib/muzzle` once muzzle is installed on the
+  host: ns-test binds empty scratch directories over them.
 
 ## Open questions
 
-- The sandbox hides qemu entries, so no foreign-arch binaries inside it. Re-register on demand?
-- Not covered yet: a real `docker build` (only `docker run` was tested live). Verified live
-  on 2026-11-27, and not testable in ns-test: fail closed on a missing compiled.json,
-  `systemd-binfmt` accepting `TF` at boot, the pacman hook.
-- The hook runs `apply` (about 0.2 s) after every transaction that touches `/usr` or `/opt`.
+- None blocking. Verified live on 2026-11-27, and not testable in ns-test: fail closed on a
+  missing compiled.json, `systemd-binfmt` accepting `TF` at boot, the pacman hook, a real
+  `docker build` (passes through via ld.so).
 
 ## Rules
 
