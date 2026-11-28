@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use muzzle::compiled::{self, Compiled, FileId};
 use muzzle::elf::{self, Header};
-use muzzle::{binfmt, ns, profile, sandbox};
+use muzzle::{audit, binfmt, ns, profile, sandbox};
 
 const PROFILES_DIR: &str = "/etc/muzzle/profiles";
 const BINFMT_D: &str = "/etc/binfmt.d";
@@ -95,6 +95,16 @@ enum Cmd {
     },
     /// Unregister and delete every muzzle entry and binfmt.d file; keeps the profiles.
     Uninstall,
+    /// Show the audit log: `journalctl SYSLOG_IDENTIFIER=muzzle` plus ARGS (e.g. `-f`,
+    /// `--since today`, `MUZZLE_DECISION=refused`, `-o verbose`).
+    Log {
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<OsString>,
+    },
     /// Internal: test userns + binfmt_misc + the T flag in a throwaway namespace.
     #[command(hide = true)]
     Probe,
@@ -153,6 +163,7 @@ fn main() -> ExitCode {
             cmd,
         } => run(&app, &profile, print, cmd),
         Cmd::Uninstall => uninstall(&app),
+        Cmd::Log { args } => log(args),
         Cmd::Probe => return probe(),
     };
     match result {
@@ -236,16 +247,33 @@ struct Desired {
     real: PathBuf,
 }
 
-/// The package owning `path`, according to pacman (None if unowned or pacman is missing).
-fn owner_package(path: &Path) -> Option<String> {
-    let out = std::process::Command::new("pacman")
-        .arg("-Qqo")
-        .arg(path)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// The packages owning `path`, according to pacman or dpkg (empty if unowned or neither is
+/// installed).
+fn owner_packages(path: &Path) -> Vec<String> {
+    let run = |cmd: &str, args: &[&str]| {
+        std::process::Command::new(cmd)
+            .args(args)
+            .arg(path)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    if let Some(out) = run("pacman", &["-Qqo"]) {
+        return out.split_whitespace().map(str::to_string).collect();
+    }
+    // `pkg1, pkg2:arch: /path` (one line per match; diversions start with "diversion").
+    run("dpkg-query", &["-S"])
+        .map(|out| {
+            out.lines()
+                .filter(|l| !l.starts_with("diversion "))
+                .filter_map(|l| l.rsplit_once(": ").map(|(pkgs, _)| pkgs))
+                .flat_map(|pkgs| pkgs.split(", "))
+                .map(|p| p.split(':').next().unwrap_or(p).trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The safety rails for one binary: ELF regular file, not setuid/setgid, not denylisted,
@@ -278,8 +306,9 @@ fn check_binary(binary: &Path, allow_critical: bool) -> Result<(Header, (u64, u6
     }
     let e = elf::parse(&f).map_err(|e| anyhow!("{}: {e}", real.display()))?;
     if !allow_critical
-        && let Some(pkg) =
-            owner_package(&real).filter(|p| profile::CRITICAL_PACKAGES.contains(&p.as_str()))
+        && let Some(pkg) = owner_packages(&real)
+            .into_iter()
+            .find(|p| profile::CRITICAL_PACKAGES.contains(&p.as_str()))
     {
         bail!(
             "{} belongs to the package {pkg}, which looks critical; use `muzzle add --force` \
@@ -987,6 +1016,7 @@ fn run(app: &App, name: &str, print: bool, cmd: Vec<OsString>) -> Result<Report>
     if !print {
         sandbox::create_dirs(&p, &ctx)?;
     }
+    let logged = cmd.clone();
     let mut args = sandbox::bwrap_args(&p, &ctx)?;
     args.push("--".into());
     args.extend(cmd);
@@ -1003,10 +1033,26 @@ fn run(app: &App, name: &str, print: bool, cmd: Vec<OsString>) -> Result<Report>
         ));
     }
     ns::enter_private_binfmt().map_err(|e| anyhow!("loop guard: {e}"))?;
+    audit::Event {
+        source: "run",
+        profile: Some(name),
+        binary: None,
+        host: None,
+        project: Some(ctx.vars.project.clone()),
+    }
+    .log(audit::Decision::Sandboxed, &logged, None);
     let err = std::process::Command::new(sandbox::BWRAP)
         .args(&args)
         .exec();
     bail!("exec {}: {err}", sandbox::BWRAP)
+}
+
+fn log(args: Vec<OsString>) -> Result<Report> {
+    let err = std::process::Command::new("journalctl")
+        .arg(format!("SYSLOG_IDENTIFIER={}", audit::IDENTIFIER))
+        .args(args)
+        .exec();
+    bail!("exec journalctl: {err}")
 }
 
 /// `muzzle probe`, run in a child by `doctor`: exit 0 if a private userns can mount
@@ -1116,6 +1162,26 @@ fn doctor(app: &App) -> Result<Report> {
             "fail",
             format!("{} is missing; install bubblewrap", sandbox::BWRAP),
         ),
+    }
+
+    if audit::journal_available() {
+        add(
+            "audit log",
+            "ok",
+            format!(
+                "runs are logged to the journal ({}); see `muzzle log`",
+                audit::JOURNAL_SOCKET
+            ),
+        );
+    } else {
+        add(
+            "audit log",
+            "warn",
+            format!(
+                "{} is missing: runs aren't logged (is systemd-journald running?)",
+                audit::JOURNAL_SOCKET
+            ),
+        );
     }
 
     let handler_id = FileId::of(&app.handler).ok();

@@ -12,6 +12,9 @@
 //! Any error exits 126 with `muzzle: <reason>`: the binary never runs unsandboxed, apart
 //! from the pass-through path.
 //!
+//! Every run is logged to the journal (see `audit`): sandboxed and passed-through runs just
+//! before the exec, refusals with their reason.
+//!
 //! `no_main`: Rust's runtime would set SIGPIPE to ignored, and that would leak into the
 //! binary. Without it the caller's signal dispositions pass through unchanged.
 
@@ -24,6 +27,7 @@ use std::mem::ManuallyDrop;
 use std::os::unix::io::FromRawFd;
 use std::path::Path;
 
+use muzzle::audit::{Decision, Event};
 use muzzle::compiled::{self, InContainer, Profile};
 use muzzle::{Ctx, Error, Result, bail, elf, ns, sandbox};
 
@@ -32,7 +36,13 @@ const AT_FLAGS_TRANSPARENT: u64 = 0x2;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main(_argc: libc::c_int, _argv: *const *const libc::c_char) -> libc::c_int {
-    let Err(e) = run();
+    let argv: Vec<OsString> = std::env::args_os().collect();
+    let mut ev = Event {
+        source: "handler",
+        ..Event::default()
+    };
+    let Err(e) = run(&argv, &mut ev);
+    ev.log(Decision::Refused, &argv, Some(&e.0));
     eprintln!("muzzle: {e}");
     126
 }
@@ -45,7 +55,7 @@ fn auxval(kind: libc::c_ulong) -> Option<u64> {
     }
 }
 
-fn run() -> Result<Infallible> {
+fn run(argv: &[OsString], ev: &mut Event) -> Result<Infallible> {
     let flags = auxval(libc::AT_FLAGS).unwrap_or(0);
     let Some(fd) = auxval(libc::AT_EXECFD) else {
         bail!("muzzle-handler is started by the kernel through binfmt_misc, not directly");
@@ -56,8 +66,8 @@ fn run() -> Result<Infallible> {
     let fd = i32::try_from(fd).map_err(|_| Error("bad AT_EXECFD".into()))?;
     // Never closed: the fd is the binary, and must survive into bwrap and the sandbox.
     let file = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
-    let argv: Vec<OsString> = std::env::args_os().collect();
     let fd_path = format!("/proc/self/fd/{fd}");
+    ev.binary = std::fs::read_link(&fd_path).ok();
 
     let header = elf::read_header(&file).ctx(|| "reading the binary from AT_EXECFD")?;
     let userns = ns::userns_ino().ctx(|| "/proc/self/ns/user")?;
@@ -66,24 +76,45 @@ fn run() -> Result<Infallible> {
     // A file that exists but can't be trusted always fails closed.
     let Some(c) = compiled::load(path)? else {
         if userns == ns::PROC_USER_INIT_INO {
+            ev.host = Some(true);
             bail!("{} is missing; run `sudo muzzle apply`", path.display());
         }
         // A container with no muzzle state of its own: the host's entry leaked in (F).
-        return passthrough(&file, &fd_path, &argv);
+        ev.host = Some(false);
+        ev.log(
+            Decision::Passthrough,
+            argv,
+            Some("in a container with no compiled.json"),
+        );
+        return passthrough(&file, &fd_path, argv);
     };
     let on_host = userns == c.host_userns;
+    ev.host = Some(on_host);
     let Some(profile) = c.lookup(&header) else {
         if !on_host {
-            return passthrough(&file, &fd_path, &argv);
+            ev.log(
+                Decision::Passthrough,
+                argv,
+                Some("outside the host's user namespace, no profile matches"),
+            );
+            return passthrough(&file, &fd_path, argv);
         }
         bail!(
             "no profile matches this binary (header sha {}…); run `sudo muzzle apply`",
             &elf::hex(&header)[..16]
         );
     };
+    ev.profile = Some(profile.name.clone());
     if !on_host {
         match profile.in_container {
-            InContainer::Passthrough => return passthrough(&file, &fd_path, &argv),
+            InContainer::Passthrough => {
+                ev.log(
+                    Decision::Passthrough,
+                    argv,
+                    Some("outside the host's user namespace (in_container = passthrough)"),
+                );
+                return passthrough(&file, &fd_path, argv);
+            }
             InContainer::Deny => bail!(
                 "{} is not allowed to run inside a container or another sandbox (profile {})",
                 profile.binary.display(),
@@ -92,7 +123,7 @@ fn run() -> Result<Infallible> {
             InContainer::Sandbox => {}
         }
     }
-    sandboxed(profile, &fd_path, &argv)
+    sandboxed(profile, &fd_path, argv, ev)
 }
 
 fn to_cstrings(args: impl IntoIterator<Item = OsString>) -> Result<Vec<CString>> {
@@ -101,8 +132,9 @@ fn to_cstrings(args: impl IntoIterator<Item = OsString>) -> Result<Vec<CString>>
         .collect()
 }
 
-fn sandboxed(p: &Profile, fd_path: &str, argv: &[OsString]) -> Result<Infallible> {
+fn sandboxed(p: &Profile, fd_path: &str, argv: &[OsString], ev: &mut Event) -> Result<Infallible> {
     let ctx = sandbox::current(p)?;
+    ev.project = Some(ctx.vars.project.clone());
     sandbox::create_dirs(p, &ctx)?;
     let argv0 = argv
         .first()
@@ -114,6 +146,7 @@ fn sandboxed(p: &Profile, fd_path: &str, argv: &[OsString]) -> Result<Infallible
     args.extend(argv.iter().skip(1).cloned());
     let args = to_cstrings(args)?;
     ns::enter_private_binfmt().map_err(|e| Error(format!("loop guard: {e}")))?;
+    ev.log(Decision::Sandboxed, argv, None);
     let err = ns::execv(&args[0], &args);
     bail!("exec {}: {err}", sandbox::BWRAP)
 }

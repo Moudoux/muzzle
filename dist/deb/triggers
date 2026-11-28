@@ -1,0 +1,4 @@
+# Like the pacman hook: re-register when a package changes a file under /usr or /opt (a
+# protected binary's header may have changed), and re-pin the handler on muzzle upgrades.
+interest-noawait /usr
+interest-noawait /opt

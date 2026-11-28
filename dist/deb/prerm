@@ -1,0 +1,14 @@
+#!/bin/sh
+# Unregisters muzzle's entries before the handler is removed. Profiles are kept.
+set -e
+
+case "$1" in
+remove | deconfigure)
+    muzzle uninstall --quiet || echo "muzzle: \`muzzle uninstall\` failed" >&2
+    if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] &&
+        command -v apparmor_parser >/dev/null 2>&1; then
+        apparmor_parser -R /etc/apparmor.d/muzzle 2>/dev/null || true
+    fi
+    ;;
+esac
+exit 0

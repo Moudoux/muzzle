@@ -214,3 +214,36 @@ What changed from the plan above, and why:
   `target/x86_64-unknown-linux-gnu/`, and crt-static doesn't reach the proc macros. The
   PKGBUILD appends crt-static to makepkg's `RUSTFLAGS`, which would otherwise replace the
   config's, and `check()` fails if either binary has a PT_INTERP.
+
+## Audit log and release packages (2026-11-28)
+
+- **Audit log in the journal**, not a file in `/var/log`. The handler runs as the caller,
+  unprivileged: a file it can append to is one that user can also rewrite. journald adds
+  `_UID`/`_GID`/`_PID` from the kernel and keeps the files root-owned. One entry per run
+  (`src/audit.rs`), sent to `/run/systemd/journal/socket` in the native format, with
+  `MUZZLE_*` fields; `muzzle log` wraps `journalctl SYSLOG_IDENTIFIER=muzzle`. Decisions:
+  `sandboxed` (logged after the loop guard, right before exec), `passthrough` (with the
+  reason), `refused` (any error, from `main`, with whatever was known). `muzzle run` logs its
+  sandboxed runs (`MUZZLE_SOURCE=run`). No socket or any error: the entry is dropped and the
+  run goes on. No path override (the caller controls the environment).
+- **Secrets** (the user chose this, 2026-11-28): the command line is redacted
+  heuristically (secret-named flags and keys, `config set KEY VALUE`, URL credentials,
+  known token prefixes). journald would also record the sender's raw `/proc/PID/cmdline`
+  as `_CMDLINE`, which with `T` is the caller's, so the entry is sent from a forked child
+  that first blanks its own argv memory. argc/argv come from an `.init_array` function, as
+  std does. The child exits at once, so journald usually records no `_CMDLINE`/`_EXE` at
+  all; `_COMM` is the process name (`pnpm`, or the thread name in tests).
+- **Cost**: not measurable with `just bench` (13.9 ± 0.4 ms against 14.0 ± 0.7 ms before,
+  same session; the machine measured about 0.5 ms slower than on 2026-11-27 for both).
+- **Debian/Ubuntu package** (`dist/deb/build.sh`, plain `dpkg-deb`), marked experimental:
+  a dpkg file trigger on `/usr` and `/opt` instead of the pacman hook, `prerm` runs
+  `uninstall`, maintainer scripts only warn on failure (a failing one leaves dpkg stuck).
+  It ships `/etc/apparmor.d/muzzle` (flags=unconfined plus `userns`) for Ubuntu's
+  user-namespace restriction, covering `/usr/bin/muzzle` (doctor's probe, `run`) and the
+  handler. `owner_packages` falls back to `dpkg-query -S`, and the critical list has the
+  Debian names. Reproducible (SOURCE_DATE_EPOCH from the last commit).
+- **CI releases**: `ci.yml` builds the deb in the `check` job and the Arch package in an
+  `archlinux:base-devel` container (`dist/arch/docker-build.sh`). A `v*` tag must match
+  Cargo.toml and the PKGBUILD, and a separate `release` job (the only one with
+  `contents: write`, running no project code) publishes both packages and `SHA256SUMS`
+  with `gh release create`.

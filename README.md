@@ -43,18 +43,36 @@ never runs unsandboxed then. The one exception is pass-through in containers, de
 below.
 
 The cost is about 4.6 ms per exec (`pnpm --version`: 8.2 ms natively, 12.8 ms through
-muzzle, measured with `just bench`).
+muzzle, measured with `just bench`). Every run is also logged to the journal (see
+[Audit log](#audit-log)).
 
-## Install (Arch Linux)
+## Install
+
+It needs `bubblewrap`, user namespaces, and a kernel whose binfmt_misc supports the `T` and
+`F` flags (tested on 7.3.5 and 7.3.6); `muzzle doctor` checks all of them. Installing the
+package registers nothing until you add a profile.
+
+Each [release](https://github.com/Moudoux/muzzle/releases) has an Arch package, a Debian
+package and `SHA256SUMS`, built by CI from the tag.
+
+**Arch Linux:** `sudo pacman -U muzzle-*-x86_64.pkg.tar.zst`, or from source:
 
 ```sh
 git clone https://github.com/Moudoux/muzzle.git
 cd muzzle/dist/arch && makepkg -si
 ```
 
-It needs `bubblewrap`, user namespaces, and a kernel whose binfmt_misc supports the `T` and
-`F` flags (tested on 7.3.5 and 7.3.6); `muzzle doctor` checks all of them. Installing the
-package registers nothing until you add a profile.
+**Debian and Ubuntu (experimental, untested):** `sudo apt install ./muzzle_*_amd64.deb`.
+The package works like the Arch one: a dpkg trigger runs `muzzle apply` when a package
+changes files under `/usr` or `/opt`, and removing it runs `muzzle uninstall`. Two things may
+stop it from working at all:
+
+- The kernel must support binfmt_misc's `T` flag; older distribution kernels may not.
+- Ubuntu 23.10 and later restrict unprivileged user namespaces through AppArmor. The package
+  installs `/etc/apparmor.d/muzzle`, which lets muzzle's own binaries create one, but bwrap
+  (which the handler runs) needs the release's own permission too.
+
+Run `muzzle doctor` after installing.
 
 ## Usage
 
@@ -74,6 +92,7 @@ muzzle doctor                                                 # checks everythin
 | `muzzle doctor` | the kernel (user namespaces, the `T` flag), bwrap, the handler, compiled.json, every profile, header collisions | no |
 | `muzzle run <name\|file> [--print] -- CMD…` | runs CMD in that profile's sandbox, or prints the bwrap command line | no |
 | `muzzle uninstall` | unregisters every `muzzle-*` entry and deletes the binfmt.d files and compiled.json; keeps the profiles | yes |
+| `muzzle log [ARGS…]` | the audit log: `journalctl SYSLOG_IDENTIFIER=muzzle ARGS…` | to see others' runs |
 
 Every command takes `--json` and `--quiet`. Errors exit with 2. muzzle never calls `sudo`
 itself.
@@ -90,6 +109,48 @@ entries again at boot.
   changed in an upgrade. It also re-registers when muzzle itself was upgraded, because with
   the `F` flag the kernel keeps the old handler file open.
 - Before muzzle is removed, `muzzle uninstall` unregisters everything.
+
+## Audit log
+
+Every run of a protected binary goes to the systemd journal, as one entry with
+`SYSLOG_IDENTIFIER=muzzle`. This covers runs that were sandboxed, passed through (in a
+container) or refused, plus `muzzle run`. The journal belongs to root: you can read the
+entries for your own runs, but you can't change or delete them. Root and the `wheel`, `adm`
+and `systemd-journal` groups can read everyone's (the default ACLs on `/var/log/journal`).
+
+```sh
+muzzle log -f                                   # follow
+muzzle log --since today MUZZLE_DECISION=refused
+muzzle log -o verbose _UID=1000                 # every field, for one user
+```
+
+| Field | |
+|---|---|
+| `MUZZLE_DECISION` | `sandboxed`, `passthrough` or `refused` (priority info, notice, warning) |
+| `MUZZLE_SOURCE` | `handler`, or `run` for `muzzle run` |
+| `MUZZLE_PROFILE`, `MUZZLE_BINARY` | the profile, and the file actually executed (a copy shows its own path) |
+| `MUZZLE_ARGV`, `MUZZLE_ARGC` | the command line, shell-quoted and redacted (below) |
+| `MUZZLE_CWD`, `MUZZLE_PROJECT` | where it ran, and the folder the sandbox could write |
+| `MUZZLE_HOST` | `1` in the user namespace `apply` ran in, `0` in a container or another sandbox |
+| `MUZZLE_REASON` | why it was passed through or refused |
+| `_UID`, `_GID`, `_PID` | added by journald from the kernel; the sender can't fake them |
+
+**Secrets.** Before logging, muzzle redacts what looks like a secret in the command line:
+values of flags such as `--password`, `--otp` and `--auth-token`, `KEY=VALUE` and
+`config set KEY VALUE` where the key looks like `_authToken` or `_password`, credentials in
+URLs (`https://user:pass@host`), and well-known token formats (`npm_…`, `ghp_…`,
+`github_pat_…`, `glpat-…`). This is a heuristic: a secret in any other form is logged as
+it is, so pass tokens through the environment or `.npmrc` rather than the command line. The
+environment is never logged. journald normally also records the sender's raw command line
+(`_CMDLINE`). With the `T` flag that would be the caller's, so muzzle sends each entry from
+a forked child that has blanked its own command line first.
+
+**What it doesn't show.** It records what went through the handler, not everything that ran.
+The [known bypasses](#known-bypasses) leave no entry. Anyone can also write to the journal,
+so a user can add fake entries (their `_UID` is still theirs). Without a journal socket
+(most containers), runs carry on without an entry, and `muzzle doctor` warns about it.
+Sending the entry takes no measurable time (`just bench`). If the exec fails after a run was
+logged as sandboxed, a second entry records the refusal.
 
 ## Profiles
 
@@ -182,6 +243,8 @@ These all fit the threat model above:
 - Pass-through in containers and other sandboxes, see above.
 - Root can remove the entry.
 
+None of these leave an entry in the [audit log](#audit-log).
+
 ## Side effect: foreign-arch binaries
 
 The sandbox hides all of the system's binfmt_misc entries, not just muzzle's, so qemu's are
@@ -219,7 +282,12 @@ just ns-test    # end-to-end, unprivileged: a private user namespace with its ow
 just bench      # hyperfine: native vs through the handler
 just lint
 just arch-build # dist/arch/PKGBUILD
+just packages   # the Debian package and the Arch one (in Docker) into target/dist
 ```
+
+CI runs lint, the unit tests and a static release build, and builds both packages, on
+every push and pull request. A pushed `vX.Y.Z` tag, which must match `Cargo.toml` and the
+PKGBUILD, also creates the GitHub release with both packages and `SHA256SUMS`.
 
 `just ns-test` runs without root and changes nothing outside the namespace. It overlays
 `/etc` and `/var/lib` there, registers pnpm through `muzzle apply`, and checks every way of

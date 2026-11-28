@@ -1,0 +1,30 @@
+#!/bin/sh
+# Runs `muzzle apply` after installs, upgrades, and (through the trigger) any package change
+# under /usr or /opt. Does nothing until muzzle has been configured. A failure only warns:
+# a failing maintainer script would leave dpkg stuck.
+set -e
+
+apparmor_load() {
+    profile=/etc/apparmor.d/muzzle
+    [ -r "$profile" ] || return 0
+    [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] || return 0
+    command -v apparmor_parser >/dev/null 2>&1 || return 0
+    apparmor_parser -r -T -W "$profile" ||
+        echo "muzzle: couldn't load $profile; on Ubuntu, muzzle needs it to use user namespaces" >&2
+}
+
+apply() {
+    muzzle apply --quiet --if-configured ||
+        echo "muzzle: \`muzzle apply\` failed; protected binaries may run unsandboxed until \`sudo muzzle apply\` succeeds" >&2
+}
+
+case "$1" in
+configure)
+    apparmor_load
+    apply
+    ;;
+triggered)
+    apply
+    ;;
+esac
+exit 0

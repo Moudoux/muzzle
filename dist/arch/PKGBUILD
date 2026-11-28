@@ -19,8 +19,8 @@ depends=(bubblewrap)
 makedepends=(cargo)
 checkdepends=(binutils)
 # makepkg's LTO adds -flto to CFLAGS. Cargo's own LTO (Cargo.toml) still
-# applies.
-options=(!lto)
+# applies. No debug package: the release profile strips the binaries.
+options=(!lto !debug)
 
 _root="$startdir/../.."
 _target=x86_64-unknown-linux-gnu

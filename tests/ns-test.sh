@@ -63,6 +63,18 @@ for d in /etc/muzzle /var/lib/muzzle; do
         mount --bind "$S/hide$d" "$d"
     fi
 done
+# The audit log goes to a listener on a scratch journal socket, not the host's journald.
+mkdir -p "$S/journal"
+mount --bind "$S/journal" /run/systemd/journal
+JLOG="$S/journal.log"
+: >"$JLOG"
+socat -u UNIX-RECV:/run/systemd/journal/socket,unlink-early "OPEN:$JLOG,creat,append" 2>/dev/null &
+socat_pid=$!
+trap 'kill "$socat_pid" 2>/dev/null' EXIT
+for _ in $(seq 50); do
+    [ -S /run/systemd/journal/socket ] && break
+    sleep 0.02
+done
 unset XDG_DATA_HOME XDG_CACHE_HOME XDG_CONFIG_HOME
 echo marker >"$HOMEDIR/outside-marker"
 
@@ -129,6 +141,26 @@ t() {
     fi
 }
 
+# logged NAME PATTERN...: every PATTERN (grep -E) appears in what was logged since the last
+# `: >"$JLOG"`. Waits up to a second for socat to write it.
+logged() {
+    local name=$1 p miss
+    shift
+    for _ in $(seq 50); do
+        miss=
+        for p in "$@"; do
+            grep -aEq -- "$p" "$JLOG" || miss=$p
+        done
+        [ -z "$miss" ] && break
+        sleep 0.02
+    done
+    if [ -z "$miss" ]; then
+        ok "$name"
+    else
+        bad "$name" "no /$miss/ in the log:" "$(head -c 600 "$JLOG" | tr '\0' ' ')"
+    fi
+}
+
 t "apply registers pnpm" 0 "register muzzle-pnpm" "$M" --handler "$H" apply
 if ! grep -q 'flags: .*T' /proc/sys/fs/binfmt_misc/muzzle-pnpm 2>/dev/null; then
     echo "registration failed; stopping" >&2
@@ -178,13 +210,59 @@ t "exec -a weird, probe" 0 "home-hidden" bash -c 'exec -a weird /usr/bin/pnpm ru
 t "relative path ../../pnpm-copy" 0 "^$ver$" ../../pnpm-copy --version
 t "argv[0] is restored inside the sandbox" 0 "^weird exec" bash -c 'exec -a weird /usr/bin/pnpm exec sh ./argv0.sh'
 t "control: /usr/bin/true unaffected" 0 "" /usr/bin/true
+
+echo "audit log"
+: >"$JLOG"
+pnpm run probe >/dev/null 2>&1
+logged "sandboxed run logged" "^SYSLOG_IDENTIFIER=muzzle$" "^MUZZLE_DECISION=sandboxed$" \
+    "^MUZZLE_PROFILE=pnpm$" "^MUZZLE_SOURCE=handler$" "^MUZZLE_HOST=1$" \
+    "^MUZZLE_BINARY=/usr/bin/pnpm$" "^MUZZLE_PROJECT=$P$" "^MUZZLE_ARGV=pnpm run probe$" \
+    "^PRIORITY=6$"
+if [ "$(grep -ac '^MUZZLE_DECISION=' "$JLOG")" = 1 ]; then
+    ok "one entry for one run (the nested pnpm isn't logged)"
+else
+    bad "one entry for one run" "$(grep -a '^MUZZLE_' "$JLOG")"
+fi
+: >"$JLOG"
+"$S/pnpm-copy" --version >/dev/null
+logged "a copy is logged under its own path" "^MUZZLE_BINARY=$S/pnpm-copy$"
+: >"$JLOG"
+secret=hunter2-$$-secret
+pnpm --version --password="$secret" --otp "$secret" "https://u:$secret@example.com/x" >/dev/null 2>&1
+logged "secrets redacted" "^MUZZLE_ARGV=pnpm --version '--password=<redacted>' --otp '<redacted>' 'https://<redacted>@example.com/x'$"
+if grep -aq -- "$secret" "$JLOG"; then
+    bad "no secret in the entry" "$(grep -a -- "$secret" "$JLOG")"
+else
+    ok "no secret in the entry"
+fi
+: >"$JLOG"
+"$M" run pnpm -- true
+logged "muzzle run logged" "^MUZZLE_SOURCE=run$" "^MUZZLE_DECISION=sandboxed$" "^MUZZLE_ARGV=true$"
+t "doctor: audit log ok" 0 "ok +audit log" "$M" --handler "$H" doctor
+kill "$socat_pid"
+wait "$socat_pid" 2>/dev/null
+t "no listener on the socket: still runs" 0 "^$ver$" pnpm --version
+rm -f /run/systemd/journal/socket
+t "no journal socket: still runs" 0 "^$ver$" pnpm --version
+t "doctor: no journal socket is a warning" 0 "warn +audit log" "$M" --handler "$H" doctor
+socat -u UNIX-RECV:/run/systemd/journal/socket,unlink-early "OPEN:$JLOG,creat,append" 2>/dev/null &
+socat_pid=$!
+for _ in $(seq 50); do
+    [ -S /run/systemd/journal/socket ] && break
+    sleep 0.02
+done
 t "pnpm add over the network" 0 "is-number" pnpm add is-number
 t "the store is in the scratch home" 0 "" test -d "$HOMEDIR/.local/share/pnpm/store"
 
 echo "fail closed"
+: >"$JLOG"
 t "cwd = HOME is refused" 126 "contains your home folder" bash -c "cd '$HOMEDIR' && pnpm --version"
-t "XDG_CACHE_HOME outside HOME is refused" 126 "not inside your home folder" env XDG_CACHE_HOME=/var/tmp pnpm --version
+logged "refusal logged with its reason" "^MUZZLE_DECISION=refused$" "^PRIORITY=4$" \
+    "^MUZZLE_CWD=$HOMEDIR$" "^MUZZLE_REASON=refusing to use .* as the project"
+: >"$JLOG"
 t "handler run directly" 126 "started by the kernel" "$H"
+logged "direct handler run logged" "^MUZZLE_REASON=muzzle-handler is started by the kernel"
+t "XDG_CACHE_HOME outside HOME is refused" 126 "not inside your home folder" env XDG_CACHE_HOME=/var/tmp pnpm --version
 chmod g+w /var/lib/muzzle/compiled.json
 t "group-writable compiled.json" 126 "must be owned by root" pnpm --version
 chmod g-w /var/lib/muzzle/compiled.json
@@ -197,6 +275,10 @@ t "restored" 0 "^$ver$" pnpm --version
 echo "containers and other sandboxes pass through (spike 7)"
 nest() { bwrap --unshare-user --dev-bind / / "$@"; }
 t "nested userns: passthrough, runs natively" 0 "home-visible" nest pnpm run probe
+: >"$JLOG"
+nest pnpm --version >/dev/null
+logged "passthrough logged" "^MUZZLE_DECISION=passthrough$" "^MUZZLE_HOST=0$" "^PRIORITY=5$" \
+    "^MUZZLE_REASON=outside the host's user namespace \(in_container = passthrough\)$"
 t "nested userns + no compiled.json: passthrough" 0 "home-visible" \
     nest --tmpfs /var/lib/muzzle pnpm run probe
 t "nested userns: the binary itself runs" 0 "^/usr/bin/pnpm$" nest pnpm exec sh ./exe.sh

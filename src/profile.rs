@@ -254,7 +254,8 @@ pub fn denied(binary: &Path) -> Option<&'static str> {
     PREFIX.iter().find(|p| base.starts_with(**p)).copied()
 }
 
-/// Packages whose files `add` and `apply` refuse without `--force` / `allow_critical`.
+/// Packages whose files `add` and `apply` refuse without `--force` / `allow_critical`
+/// (Arch and Debian names).
 pub const CRITICAL_PACKAGES: &[&str] = &[
     "base",
     "glibc",
@@ -267,6 +268,15 @@ pub const CRITICAL_PACKAGES: &[&str] = &[
     "pacman",
     "filesystem",
     "bubblewrap",
+    // Debian and Ubuntu
+    "libc6",
+    "libc-bin",
+    "passwd",
+    "login",
+    "base-files",
+    "dpkg",
+    "apt",
+    "systemd-sysv",
 ];
 
 #[cfg(test)]

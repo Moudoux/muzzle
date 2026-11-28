@@ -25,8 +25,8 @@ bench: build
 lint:
     cargo clippy --all-targets --locked -- -D warnings
     cargo fmt --check
-    shellcheck tests/*.sh
-    shfmt -d -i 4 tests/*.sh
+    shellcheck tests/*.sh dist/deb/build.sh dist/deb/postinst dist/deb/prerm dist/arch/docker-build.sh
+    shfmt -d -i 4 tests/*.sh dist/deb/build.sh dist/deb/postinst dist/deb/prerm dist/arch/docker-build.sh
 
 # Build the Arch package (dist/arch/PKGBUILD) without installing it
 arch-build:
@@ -35,3 +35,14 @@ arch-build:
 # Build the Arch package and install it; pacman asks for sudo
 arch:
     cd dist/arch && makepkg -sfi
+
+# Build the Debian/Ubuntu package into target/dist (needs dpkg-deb and jq)
+deb: build
+    dist/deb/build.sh {{ release }} target/dist
+
+# Build the Arch package into target/dist, in an archlinux container (Docker)
+arch-docker:
+    dist/arch/docker-build.sh target/dist
+
+# Both packages, as CI builds them for a release
+packages: deb arch-docker

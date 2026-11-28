@@ -1,0 +1,12 @@
+# Ubuntu 23.10 and later restrict unprivileged user namespaces through AppArmor. muzzle's
+# handler needs one for its loop guard (and `muzzle run`/`doctor` for theirs), so this
+# profile allows them and confines nothing else. Whether bwrap, which the handler execs, may
+# create its own namespace depends on the release's profile for bwrap.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile muzzle /usr/{bin/muzzle,lib/muzzle/muzzle-handler} flags=(unconfined) {
+  userns,
+
+  include if exists <local/muzzle>
+}

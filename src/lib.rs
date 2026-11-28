@@ -6,9 +6,10 @@
 //! profile, hides binfmt_misc in a private user namespace (so the sandboxed binary doesn't
 //! loop back into the handler) and execs bwrap.
 //!
-//! The modules here are shared by the handler and the CLI. The handler uses only `elf`,
+//! The modules here are shared by the handler and the CLI. The handler uses only `audit`, `elf`,
 //! `compiled`, `sandbox` and `ns`, so none of them may depend on anyhow, clap or toml.
 
+pub mod audit;
 pub mod binfmt;
 pub mod compiled;
 pub mod elf;

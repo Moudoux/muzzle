@@ -12,18 +12,22 @@ Public repo: https://github.com/Moudoux/muzzle (MIT).
 Stops *accidental* unsandboxed runs (the user, IDEs, scripts, AI agents). It is not a defence
 against code already running as the user. Say so plainly; don't oversell it.
 
-## Current state (2026-11-27)
+## Current state (2026-11-28)
 
 - The crate is written and every command in `notes/plan.md` is implemented: handler, `run`,
-  `add`, `remove`, `list`, `apply`, `check`, `doctor`, `uninstall`. The PKGBUILD and pacman
-  hooks are in `dist/arch/`, plus a README.
-- Tests: `just test` (20 unit tests), `just ns-test` (67 end-to-end checks, unprivileged, in
+  `add`, `remove`, `list`, `apply`, `check`, `doctor`, `uninstall`, plus `log` (the audit
+  log, 2026-11-28). The PKGBUILD and pacman hooks are in `dist/arch/`, the experimental
+  Debian package in `dist/deb/`, plus a README.
+- Tests: `just test` (26 unit tests), `just ns-test` (80 end-to-end checks, unprivileged, in
   a user namespace with overlays on `/etc` and `/var/lib`; see `tests/ns-test.sh`),
   `just lint` (clippy `-D warnings`, rustfmt, shellcheck, shfmt). All pass. `just arch-build`
   builds the package, and its `check()` refuses a dynamically linked handler.
-- CI (`.github/workflows/ci.yml`, Ubuntu 24.04): `just lint`, `just test`, and a release build
-  that must be static. No ns-test there (no `T` flag or binfmt_misc in a userns on the
-  runners). Run `actionlint` after changing it.
+- CI (`.github/workflows/ci.yml`, Ubuntu 24.04): `just lint`, `just test`, a release build
+  that must be static, the deb (`just deb`) and the Arch package (`dist/arch/docker-build.sh`,
+  in `archlinux:base-devel`). A `v*` tag must match Cargo.toml and the PKGBUILD, and the
+  `release` job (the only one with `contents: write`) publishes both packages and
+  `SHA256SUMS`. No ns-test there (no `T` flag or binfmt_misc in a userns on the runners).
+  Run `actionlint` after changing it. Not yet run on GitHub.
 - `just bench`: `pnpm --version` takes 8.2 ms natively and 12.8 ms through muzzle (+4.6 ms;
   the target was under 5 ms).
 - The system-wide test passed on a live Arch system (2026-11-27): doctor/check, the sandbox
@@ -72,6 +76,17 @@ against code already running as the user. Say so plainly; don't oversell it.
   `doctor` fails on it. Header collisions still abort without changing anything. (The user
   chose this on 2026-11-27, so the hook doesn't error forever if pnpm is uninstalled.)
 
+- Audit log (2026-11-28, user's choices): one journal entry per run through the native
+  socket, never a file (`src/audit.rs`). The command line is redacted heuristically, and the
+  entry is sent from a forked child that blanked its own argv first, so journald's
+  `_CMDLINE` can't carry the caller's raw argv. Logging failures never stop a run. No path
+  override for the socket. Not measurable in `just bench`.
+- The deb is experimental and untested on real Debian/Ubuntu (the `T` flag on their
+  kernels, the AppArmor profile on Ubuntu 23.10+). It uses a dpkg trigger in place of the
+  pacman hook, and its maintainer scripts only warn on failure.
+- On this maintainer's machine cargo itself may run muzzled, with `/run` hidden; tests that
+  need the real journal must run the test binary directly.
+
 ## Ruled out
 
 - Patching a marker into the ELF padding (breaks pacman integrity, undone by upgrades).
@@ -87,6 +102,11 @@ against code already running as the user. Say so plainly; don't oversell it.
   uid 0 to write the private instance's `register`, for a rare need. Documented instead.
 - Closing fd 3 (AT_EXECFD) in the sandboxed process: bwrap execs `/proc/self/fd/3`, so it
   can't be close-on-exec. Documented in the README.
+- An audit log file under `/var/log` written by the handler: it runs as the caller, so the
+  caller could rewrite it. Logging argv unredacted (the user chose redaction). Sending the
+  entry from the handler itself: journald would read the raw argv as `_CMDLINE`, before
+  or after the exec into bwrap. An environment override for the socket path, for tests:
+  ns-test binds a scratch directory over `/run/systemd/journal` instead.
 - Overlay copy-up to fake `/etc/passwd` and `/etc/binfmt.d` in ns-test: existing lower
   files keep the real root's unmapped ownership, so the test bind-mounts copies over them.
   The same goes for `/etc/muzzle` and `/var/lib/muzzle` once muzzle is installed on the

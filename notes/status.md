@@ -1,4 +1,4 @@
-# Status (2026-11-27)
+# Status (2026-11-28)
 
 `CLAUDE.md` has the decisions, what's ruled out and the rules; `notes/plan.md` has the
 design (and, at the end, what changed while building); `notes/spikes.md` has the
@@ -8,9 +8,17 @@ measurements behind it.
 
 - Implemented: every command in the plan (`add remove list apply check doctor run
   uninstall`), the static handler, `dist/arch/PKGBUILD` and both pacman hooks, README.
+- Added 2026-11-28 (uncommitted until the user commits it): the audit log (`src/audit.rs`,
+  `muzzle log`, a doctor check), the Debian package (`dist/deb/`), the dockerized Arch
+  build (`dist/arch/docker-build.sh`), and CI that builds both and publishes a release on a
+  `v*` tag. See plan.md, "Audit log and release packages".
 - Tests, all passing:
-  - `just test`: 20 unit tests.
-  - `just ns-test`: 67 end-to-end checks, unprivileged. Also passes against the
+  - `just test`: 26 unit tests, plus an ignored one that sends a real journal entry
+    (`audit::tests::journal_roundtrip`; run the test binary directly where cargo is
+    sandboxed, since the sandbox hides `/run`). It passed on 2026-11-28: journald kept the
+    redacted `MUZZLE_ARGV` and recorded no `_CMDLINE`.
+  - `just ns-test`: 80 end-to-end checks, unprivileged. The audit checks bind a scratch
+    directory over `/run/systemd/journal` and read what a `socat` listener received. Also passes against the
     makepkg-built binaries (`tests/ns-test.sh test dist/arch/src/target/x86_64-unknown-linux-gnu/release`).
   - `just lint`: clippy `-D warnings`, rustfmt, shellcheck, shfmt.
   - `just arch-build`: builds `dist/arch/muzzle-0.1.0-1-x86_64.pkg.tar.zst`; `check()`
@@ -66,9 +74,21 @@ apply`. Nested `bwrap --unshare-user --dev-bind / /` stands in for a container, 
 `--disable-userns` stands in for Docker's seccomp (the ld.so fallback). The XDG_* variables
 are unset, because the caller's real values point outside the scratch home.
 
+## Debian package: what was and wasn't tested (2026-11-28)
+
+In a `debian:trixie-slim` container (rootless Docker): `apt install` of the deb, the
+trigger firing when another package was installed (`apply` failed there for lack of
+binfmt_misc and only warned, as intended), the critical-package check through dpkg,
+`doctor`, `apt remove`, lintian (only `initial-upload-closes-no-bugs`, which matters only
+for Debian's archive). Two builds gave the same hash. **Not tested**: a real Debian or Ubuntu
+machine, whether their kernels have the `T` flag, and the AppArmor profile on Ubuntu
+23.10+, where bwrap may also need permission from the release's own bwrap profile.
+
 ## Known limits (documented in the README, kept on purpose; see CLAUDE.md, "Ruled out")
 
 - The hook runs `apply` (about 0.17 s, mostly the collision scan) after every transaction
   touching `/usr` or `/opt`.
 - The sandbox hides qemu's entries too, so foreign-arch binaries don't run inside it.
 - The binary's fd (AT_EXECFD, fd 3) stays open, read-only, in the sandboxed process.
+- The audit log redacts secrets heuristically, can't see the known bypasses, and accepts
+  fake entries from anyone (with their own `_UID`).
