@@ -243,7 +243,10 @@ What changed from the plan above, and why:
   handler. `owner_packages` falls back to `dpkg-query -S`, and the critical list has the
   Debian names. Reproducible (SOURCE_DATE_EPOCH from the last commit).
 - **CI releases**: `ci.yml` builds the deb in the `check` job and the Arch package in an
-  `archlinux:base-devel` container (`dist/arch/docker-build.sh`). A `v*` tag must match
-  Cargo.toml and the PKGBUILD, and a separate `release` job (the only one with
-  `contents: write`, running no project code) publishes both packages and `SHA256SUMS`
-  with `gh release create`.
+  `archlinux:base-devel` container (`dist/arch/docker-build.sh`). Cargo.toml and the
+  PKGBUILD must agree on the version. On a push to main whose version has no release yet,
+  a separate `release` job (the only one with `contents: write`, running no project code,
+  serialized by a concurrency group) tags `vX.Y.Z` on that commit and publishes both
+  packages and `SHA256SUMS` with `gh release create --target`. The user chose this over
+  tagging by hand (2026-11-28). A tag made with GITHUB_TOKEN starts no workflow run, so
+  there is no loop; tags pushed by hand don't trigger anything either.

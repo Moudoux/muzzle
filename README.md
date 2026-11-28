@@ -286,8 +286,10 @@ just packages   # the Debian package and the Arch one (in Docker) into target/di
 ```
 
 CI runs lint, the unit tests and a static release build, and builds both packages, on
-every push and pull request. A pushed `vX.Y.Z` tag, which must match `Cargo.toml` and the
-PKGBUILD, also creates the GitHub release with both packages and `SHA256SUMS`.
+every push and pull request. Releases are automatic: when a push to `main` carries a
+version in `Cargo.toml` that has no release yet, CI tags `vX.Y.Z` on that commit and
+publishes the release with both packages and `SHA256SUMS`. To release, bump `version` in
+`Cargo.toml` and `pkgver` in `dist/arch/PKGBUILD` (CI fails if they differ) and push.
 
 `just ns-test` runs without root and changes nothing outside the namespace. It overlays
 `/etc` and `/var/lib` there, registers pnpm through `muzzle apply`, and checks every way of

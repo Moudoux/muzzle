@@ -1,5 +1,7 @@
 # Lint, unit tests, a release build that must be static, and the Debian and Arch packages.
-# Pushing a tag vX.Y.Z also publishes a GitHub release with both packages.
+# A push to main whose Cargo.toml version has no release yet also tags vX.Y.Z and publishes
+# a GitHub release with both packages: to release, bump the version (Cargo.toml and the
+# PKGBUILD) and push.
 #
 # `just ns-test` isn't run here: it needs binfmt_misc's T flag and unprivileged user
 # namespaces with their own binfmt_misc, which GitHub's Ubuntu runners don't reliably have.
@@ -8,7 +10,6 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
 
 permissions:
@@ -17,6 +18,8 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,18 +32,17 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
 
-      - name: Tag matches the version
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          TAG: ${{ github.ref_name }}
+      - name: Cargo.toml and the PKGBUILD agree on the version
+        id: version
         run: |
           cargo_ver=$(cargo metadata --no-deps --format-version 1 |
             jq -r '.packages[] | select(.name == "muzzle") | .version')
           pkgver=$(sed -n 's/^pkgver=//p' dist/arch/PKGBUILD)
-          if [ "$TAG" != "v$cargo_ver" ] || [ "$pkgver" != "$cargo_ver" ]; then
-            echo "tag $TAG, Cargo.toml $cargo_ver and PKGBUILD $pkgver must agree" >&2
+          if [ "$pkgver" != "$cargo_ver" ]; then
+            echo "Cargo.toml has $cargo_ver but the PKGBUILD has $pkgver" >&2
             exit 1
           fi
+          echo "version=$cargo_ver" >>"$GITHUB_OUTPUT"
 
       - name: Lint
         run: just lint
@@ -85,29 +87,45 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [check, arch]
     runs-on: ubuntu-24.04
+    # One at a time, so two quick pushes can't both publish the same version.
+    concurrency: release
     # The only job that can write: it runs no project code, only gh on the built packages.
+    # Its tag is created with GITHUB_TOKEN, which doesn't start another workflow run.
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.check.outputs.version }}
+      REPO: ${{ github.repository }}
     steps:
+      - name: New version?
+        id: new
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "$TAG is already released; nothing to do"
+            echo "new=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "new=true" >>"$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.new.outputs.new == 'true'
         with:
           path: dist
           merge-multiple: true
 
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
+      - name: Tag and publish
+        if: steps.new.outputs.new == 'true'
         run: |
           cd dist
           sha256sum -- * >SHA256SUMS
           cat SHA256SUMS
-          gh release create "$TAG" --repo "$REPO" --verify-tag --title "muzzle ${TAG#v}" \
-            --generate-notes --notes "$(cat <<'NOTES'
+          # Creates the tag on this commit (or uses it, if it was pushed by hand).
+          gh release create "$TAG" --repo "$REPO" --target "$GITHUB_SHA" \
+            --title "muzzle ${TAG#v}" --generate-notes --notes "$(cat <<'NOTES'
           Packages:
 
           - `muzzle-*-x86_64.pkg.tar.zst`: Arch Linux (`sudo pacman -U muzzle-*.pkg.tar.zst`).

@@ -24,10 +24,12 @@ against code already running as the user. Say so plainly; don't oversell it.
   builds the package, and its `check()` refuses a dynamically linked handler.
 - CI (`.github/workflows/ci.yml`, Ubuntu 24.04): `just lint`, `just test`, a release build
   that must be static, the deb (`just deb`) and the Arch package (`dist/arch/docker-build.sh`,
-  in `archlinux:base-devel`). A `v*` tag must match Cargo.toml and the PKGBUILD, and the
-  `release` job (the only one with `contents: write`) publishes both packages and
-  `SHA256SUMS`. No ns-test there (no `T` flag or binfmt_misc in a userns on the runners).
-  Run `actionlint` after changing it. Not yet run on GitHub.
+  in `archlinux:base-devel`). Cargo.toml and the PKGBUILD must agree on the version. A push
+  to main with a version that has no release yet makes the `release` job (the only one
+  with `contents: write`) tag `vX.Y.Z` and publish both packages and `SHA256SUMS`: to
+  release, bump the version and push. No ns-test there (no `T` flag or binfmt_misc in a
+  userns on the runners). Run `actionlint` after changing it. The v0.1.0 release
+  (2026-11-28, tagged by hand) built and published both packages on GitHub.
 - `just bench`: `pnpm --version` takes 8.2 ms natively and 12.8 ms through muzzle (+4.6 ms;
   the target was under 5 ms).
 - The system-wide test passed on a live Arch system (2026-11-27): doctor/check, the sandbox

@@ -10,8 +10,9 @@ measurements behind it.
   uninstall`), the static handler, `dist/arch/PKGBUILD` and both pacman hooks, README.
 - Added 2026-11-28 (uncommitted until the user commits it): the audit log (`src/audit.rs`,
   `muzzle log`, a doctor check), the Debian package (`dist/deb/`), the dockerized Arch
-  build (`dist/arch/docker-build.sh`), and CI that builds both and publishes a release on a
-  `v*` tag. See plan.md, "Audit log and release packages".
+  build (`dist/arch/docker-build.sh`), and CI that builds both and publishes a release
+  when a push to main has a new version. See plan.md, "Audit log and release packages".
+  v0.1.0 was tagged by hand on 2026-11-28, before releases became automatic.
 - Tests, all passing:
   - `just test`: 26 unit tests, plus an ignored one that sends a real journal entry
     (`audit::tests::journal_roundtrip`; run the test binary directly where cargo is
