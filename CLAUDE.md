@@ -16,9 +16,9 @@ against code already running as the user. Say so plainly; don't oversell it.
 
 - The crate is written and every command in `notes/plan.md` is implemented: handler, `run`,
   `add`, `remove`, `list`, `apply`, `check`, `doctor`, `uninstall`, plus `log` (the audit
-  log, 2026-11-28). The PKGBUILD and pacman hooks are in `dist/arch/`, the experimental
+  log, 2026-11-28; `muzzle log PROFILE|BINARY` filters to one binary, 2026-11-29). The PKGBUILD and pacman hooks are in `dist/arch/`, the experimental
   Debian package in `dist/deb/`, plus a README.
-- Tests: `just test` (26 unit tests), `just ns-test` (80 end-to-end checks, unprivileged, in
+- Tests: `just test` (27 unit tests), `just ns-test` (86 end-to-end checks, unprivileged, in
   a user namespace with overlays on `/etc` and `/var/lib`; see `tests/ns-test.sh`),
   `just lint` (clippy `-D warnings`, rustfmt, shellcheck, shfmt). All pass. `just arch-build`
   builds the package, and its `check()` refuses a dynamically linked handler.

@@ -92,7 +92,7 @@ muzzle doctor                                                 # checks everythin
 | `muzzle doctor` | the kernel (user namespaces, the `T` flag), bwrap, the handler, compiled.json, every profile, header collisions | no |
 | `muzzle run <name\|file> [--print] -- CMD…` | runs CMD in that profile's sandbox, or prints the bwrap command line | no |
 | `muzzle uninstall` | unregisters every `muzzle-*` entry and deletes the binfmt.d files and compiled.json; keeps the profiles | yes |
-| `muzzle log [ARGS…]` | the audit log: `journalctl SYSLOG_IDENTIFIER=muzzle ARGS…` | to see others' runs |
+| `muzzle log [PROFILE\|BINARY] [ARGS…]` | the audit log: `journalctl SYSLOG_IDENTIFIER=muzzle ARGS…`, optionally only one binary's runs | to see others' runs |
 
 Every command takes `--json` and `--quiet`. Errors exit with 2. muzzle never calls `sudo`
 itself.
@@ -119,10 +119,17 @@ entries for your own runs, but you can't change or delete them. Root and the `wh
 and `systemd-journal` groups can read everyone's (the default ACLs on `/var/log/journal`).
 
 ```sh
+muzzle log pnpm                                 # every run of one profile's binary
+muzzle log /usr/bin/pnpm --since today          # the same, by path
 muzzle log -f                                   # follow
 muzzle log --since today MUZZLE_DECISION=refused
 muzzle log -o verbose _UID=1000                 # every field, for one user
 ```
+
+A first argument that isn't an option or a `FIELD=VALUE` match picks a binary. A profile
+name matches `MUZZLE_PROFILE`, so runs of copies of its binary are included. A path is
+resolved through symlinks and mapped to the profile that protects it. A file that no
+profile protects (a copy, say) matches only its own runs (`MUZZLE_BINARY`).
 
 | Field | |
 |---|---|

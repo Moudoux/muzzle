@@ -238,6 +238,17 @@ fi
 : >"$JLOG"
 "$M" run pnpm -- true
 logged "muzzle run logged" "^MUZZLE_SOURCE=run$" "^MUZZLE_DECISION=sandboxed$" "^MUZZLE_ARGV=true$"
+# muzzle log execs journalctl; a fake one prints the arguments it got.
+mkdir -p "$S/fakebin"
+printf '#!/bin/sh\necho "journalctl $*"\n' >"$S/fakebin/journalctl"
+chmod +x "$S/fakebin/journalctl"
+jl() { PATH="$S/fakebin:$PATH" "$M" log "$@"; }
+t "log: plain journalctl args" 0 "^journalctl SYSLOG_IDENTIFIER=muzzle -f --since today$" jl -f --since today
+t "log PROFILE" 0 "^journalctl SYSLOG_IDENTIFIER=muzzle MUZZLE_PROFILE=pnpm -f$" jl pnpm -f
+t "log BINARY maps to its profile" 0 "^journalctl SYSLOG_IDENTIFIER=muzzle MUZZLE_PROFILE=pnpm$" jl /usr/bin/pnpm
+t "log on an unprotected file matches that file" 0 "^journalctl SYSLOG_IDENTIFIER=muzzle MUZZLE_BINARY=$S/pnpm-copy$" jl "$S/pnpm-copy"
+t "log on a missing profile notes it" 0 "note: no profile gone" jl gone
+t "log rejects a bad profile name" 2 "invalid profile name" jl Bad
 t "doctor: audit log ok" 0 "ok +audit log" "$M" --handler "$H" doctor
 kill "$socat_pid"
 wait "$socat_pid" 2>/dev/null

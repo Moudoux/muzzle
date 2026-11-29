@@ -448,9 +448,85 @@ pub fn journal_available() -> bool {
     std::fs::metadata(JOURNAL_SOCKET).is_ok_and(|m| m.file_type().is_socket())
 }
 
+// ---- reading the log -----------------------------------------------------------------------
+
+/// The first argument of `muzzle log`, when it names what to show the runs of.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LogTarget {
+    /// A profile name: every run under that profile, copies of its binary included.
+    Profile(String),
+    /// A path (anything with a `/`); `muzzle log` maps it to its profile when it can.
+    Path(PathBuf),
+}
+
+/// Splits `muzzle log`'s arguments into the target and the rest, which go to journalctl.
+/// The first argument is the target unless it looks like journalctl's: an option (`-f`), a
+/// match (`FIELD=VALUE`) or the `+` between matches.
+pub fn log_target(args: &[OsString]) -> (Option<LogTarget>, &[OsString]) {
+    let Some(first) = args.first() else {
+        return (None, args);
+    };
+    let b = first.as_bytes();
+    if b.is_empty() || b.starts_with(b"-") || b == b"+" || b.contains(&b'=') {
+        return (None, args);
+    }
+    let t = if b.contains(&b'/') {
+        LogTarget::Path(PathBuf::from(first))
+    } else {
+        LogTarget::Profile(first.to_string_lossy().into_owned())
+    };
+    (Some(t), &args[1..])
+}
+
+/// The journalctl match for a profile or for the file that was executed.
+pub fn match_profile(name: &str) -> OsString {
+    OsString::from(format!("MUZZLE_PROFILE={name}"))
+}
+
+pub fn match_binary(path: &Path) -> OsString {
+    let mut m = OsString::from("MUZZLE_BINARY=");
+    m.push(path);
+    m
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_targets() {
+        let a = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        let args = a(&["pnpm", "-f"]);
+        let (t, rest) = log_target(&args);
+        assert_eq!(t, Some(LogTarget::Profile("pnpm".into())));
+        assert_eq!(rest, &a(&["-f"])[..]);
+        let args = a(&["/usr/bin/pnpm"]);
+        assert_eq!(
+            log_target(&args).0,
+            Some(LogTarget::Path("/usr/bin/pnpm".into()))
+        );
+        assert_eq!(
+            log_target(&a(&["./pnpm-copy"])).0,
+            Some(LogTarget::Path("./pnpm-copy".into()))
+        );
+        for journalctl_first in [
+            &["-f"][..],
+            &["--since", "today"],
+            &["MUZZLE_DECISION=refused"],
+            &["+"],
+            &[""],
+            &[],
+        ] {
+            let args = a(journalctl_first);
+            let (t, rest) = log_target(&args);
+            assert_eq!(t, None, "{journalctl_first:?}");
+            assert_eq!(rest, &args[..]);
+        }
+        assert_eq!(
+            match_binary(Path::new("/usr/bin/pnpm")),
+            "MUZZLE_BINARY=/usr/bin/pnpm"
+        );
+    }
 
     fn r(args: &[&str]) -> Vec<String> {
         let v: Vec<OsString> = args.iter().map(OsString::from).collect();

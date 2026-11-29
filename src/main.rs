@@ -96,7 +96,9 @@ enum Cmd {
     /// Unregister and delete every muzzle entry and binfmt.d file; keeps the profiles.
     Uninstall,
     /// Show the audit log: `journalctl SYSLOG_IDENTIFIER=muzzle` plus ARGS (e.g. `-f`,
-    /// `--since today`, `MUZZLE_DECISION=refused`, `-o verbose`).
+    /// `--since today`, `MUZZLE_DECISION=refused`, `-o verbose`). A first argument that is a
+    /// profile name or a binary's path (`muzzle log pnpm`, `muzzle log /usr/bin/pnpm`) shows
+    /// only that binary's runs.
     Log {
         #[arg(
             trailing_var_arg = true,
@@ -163,7 +165,7 @@ fn main() -> ExitCode {
             cmd,
         } => run(&app, &profile, print, cmd),
         Cmd::Uninstall => uninstall(&app),
-        Cmd::Log { args } => log(args),
+        Cmd::Log { args } => log(&app, args),
         Cmd::Probe => return probe(),
     };
     match result {
@@ -1047,12 +1049,49 @@ fn run(app: &App, name: &str, print: bool, cmd: Vec<OsString>) -> Result<Report>
     bail!("exec {}: {err}", sandbox::BWRAP)
 }
 
-fn log(args: Vec<OsString>) -> Result<Report> {
-    let err = std::process::Command::new("journalctl")
-        .arg(format!("SYSLOG_IDENTIFIER={}", audit::IDENTIFIER))
-        .args(args)
-        .exec();
+fn log(app: &App, args: Vec<OsString>) -> Result<Report> {
+    let (target, rest) = audit::log_target(&args);
+    let mut cmd = std::process::Command::new("journalctl");
+    cmd.arg(format!("SYSLOG_IDENTIFIER={}", audit::IDENTIFIER));
+    if let Some(t) = target {
+        cmd.arg(log_match(app, t)?);
+    }
+    let err = cmd.args(rest).exec();
     bail!("exec journalctl: {err}")
+}
+
+/// The journalctl match for `muzzle log TARGET`. A path is looked up among the profiles'
+/// binaries (after resolving symlinks), so `/usr/bin/pnpm` also shows runs of copies; a path
+/// no profile protects matches only runs of that file.
+fn log_match(app: &App, target: audit::LogTarget) -> Result<OsString> {
+    match target {
+        audit::LogTarget::Profile(name) => {
+            profile::check_name(&name)?;
+            if !app.quiet && !app.path(PROFILES_DIR).join(format!("{name}.toml")).exists() {
+                eprintln!("muzzle: note: no profile {name}; showing its past runs, if any");
+            }
+            Ok(audit::match_profile(&name))
+        }
+        audit::LogTarget::Path(path) => {
+            let real = std::fs::canonicalize(&path).unwrap_or(path);
+            for (name, file) in profile_files(app)? {
+                let binary = std::fs::read_to_string(&file)
+                    .ok()
+                    .and_then(|t| profile::parse(&t).ok())
+                    .map(|pf| std::fs::canonicalize(&pf.binary).unwrap_or(pf.binary));
+                if binary.as_deref() == Some(real.as_path()) {
+                    return Ok(audit::match_profile(&name));
+                }
+            }
+            if !app.quiet {
+                eprintln!(
+                    "muzzle: note: no profile protects {}; showing runs of that file only",
+                    real.display()
+                );
+            }
+            Ok(audit::match_binary(&real))
+        }
+    }
 }
 
 /// `muzzle probe`, run in a child by `doctor`: exit 0 if a private userns can mount

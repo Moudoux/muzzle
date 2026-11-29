@@ -250,3 +250,13 @@ What changed from the plan above, and why:
   packages and `SHA256SUMS` with `gh release create --target`. The user chose this over
   tagging by hand (2026-11-28). A tag made with GITHUB_TOKEN starts no workflow run, so
   there is no loop; tags pushed by hand don't trigger anything either.
+
+## `muzzle log` for one binary (2026-11-29)
+
+- `muzzle log TARGET [ARGS…]`: a first argument that isn't an option, `+` or a
+  `FIELD=VALUE` match names a binary. A word is a profile name (`MUZZLE_PROFILE=`, so
+  copies of the binary are included); a path (it has a `/`) is canonicalized and mapped
+  to the profile whose `binary` canonicalizes to the same file, else it matches
+  `MUZZLE_BINARY=` for that file only. A name with no profile file still filters (past
+  runs of a removed profile) with a note on stderr. Parsing is `audit::log_target`; the
+  lookup only parses the profiles' TOML, so it works when the binary is gone.

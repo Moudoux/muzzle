@@ -8,7 +8,7 @@
 # `sudo muzzle apply` registers them.
 
 pkgname=muzzle
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Force chosen binaries to always run inside a bubblewrap sandbox, via binfmt_misc"
 arch=(x86_64)
