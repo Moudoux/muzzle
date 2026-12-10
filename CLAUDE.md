@@ -16,9 +16,10 @@ against code already running as the user. Say so plainly; don't oversell it.
 
 - The crate is written and every command in `notes/plan.md` is implemented: handler, `run`,
   `add`, `remove`, `list`, `apply`, `check`, `doctor`, `uninstall`, plus `log` (the audit
-  log, 2026-11-28; `muzzle log PROFILE|BINARY` filters to one binary, 2026-11-29). The PKGBUILD and pacman hooks are in `dist/arch/`, the experimental
+  log, 2026-11-28; `muzzle log PROFILE|BINARY` filters to one binary, 2026-11-29). `env.pass` entries may be
+  prefixes ending in `*` (2026-12-10, for cross-build variables like `CC_<triple>`). The PKGBUILD and pacman hooks are in `dist/arch/`, the experimental
   Debian package in `dist/deb/`, plus a README.
-- Tests: `just test` (27 unit tests), `just ns-test` (86 end-to-end checks, unprivileged, in
+- Tests: `just test` (29 unit tests), `just ns-test` (90 end-to-end checks, unprivileged, in
   a user namespace with overlays on `/etc` and `/var/lib`; see `tests/ns-test.sh`),
   `just lint` (clippy `-D warnings`, rustfmt, shellcheck, shfmt). All pass. `just arch-build`
   builds the package, and its `check()` refuses a dynamically linked handler.
@@ -109,6 +110,10 @@ against code already running as the user. Say so plainly; don't oversell it.
   entry from the handler itself: journald would read the raw argv as `_CMDLINE`, before
   or after the exec into bwrap. An environment override for the socket path, for tests:
   ns-test binds a scratch directory over `/run/systemd/journal` instead.
+- Binding the paths a project's `.cargo/config.toml` (or any project file) names: the
+  project is writable from inside the sandbox, so sandboxed code could widen its own next
+  sandbox (name `~/.ssh`, read it next run). Extra paths come only from root-owned profiles.
+  A bare `*` in `env.pass` (it would undo the cleared environment).
 - Overlay copy-up to fake `/etc/passwd` and `/etc/binfmt.d` in ns-test: existing lower
   files keep the real root's unmapped ownership, so the test bind-mounts copies over them.
   The same goes for `/etc/muzzle` and `/var/lib/muzzle` once muzzle is installed on the

@@ -28,7 +28,8 @@ pub fn home_from_passwd(passwd: &str, uid: u32) -> Option<PathBuf> {
 pub struct Context {
     pub vars: Vars,
     pub cwd: PathBuf,
-    /// Values for the profile's `env.pass` names that are set and non-empty.
+    /// The variables the profile's `env.pass` matches that are set and non-empty, in the
+    /// order of the entries (a prefix's matches sorted by name), each once.
     pub env: Vec<(String, OsString)>,
 }
 
@@ -38,7 +39,8 @@ pub fn current(profile: &Profile) -> Result<Context> {
     let passwd = std::fs::read_to_string("/etc/passwd").ctx(|| "/etc/passwd")?;
     let uid = unsafe { libc::getuid() };
     let cwd = std::env::current_dir().ctx(|| "the current directory")?;
-    context(profile, uid, &passwd, cwd, |k| std::env::var_os(k))
+    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    context(profile, uid, &passwd, cwd, &env)
 }
 
 pub fn context(
@@ -46,8 +48,9 @@ pub fn context(
     uid: u32,
     passwd: &str,
     cwd: PathBuf,
-    env: impl Fn(&str) -> Option<OsString>,
+    environ: &[(OsString, OsString)],
 ) -> Result<Context> {
+    let env = |k: &str| environ.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     let Some(home) = home_from_passwd(passwd, uid) else {
         bail!("no home directory for uid {uid} in /etc/passwd");
     };
@@ -66,11 +69,7 @@ pub fn context(
         xdg("XDG_CONFIG_HOME", ".config"),
     );
     let project = find_project(&cwd, profile.project, &home)?;
-    let env = profile
-        .env_pass
-        .iter()
-        .filter_map(|k| env(k).filter(|v| !v.is_empty()).map(|v| (k.clone(), v)))
-        .collect();
+    let env = pass_env(&profile.env_pass, environ);
     Ok(Context {
         vars: Vars {
             home,
@@ -82,6 +81,26 @@ pub fn context(
         cwd,
         env,
     })
+}
+
+/// The variables of `environ` that `pass` lets through, set and non-empty. Names that
+/// aren't valid UTF-8 never match.
+fn pass_env(pass: &[String], environ: &[(OsString, OsString)]) -> Vec<(String, OsString)> {
+    let mut out: Vec<(String, OsString)> = Vec::new();
+    for entry in pass {
+        let mut hits: Vec<(String, OsString)> = environ
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .filter_map(|(n, v)| Some((n.to_str()?, v)))
+            .filter(|(n, _)| crate::profile::pass_matches(entry, n))
+            .filter(|(n, _)| !out.iter().any(|(o, _)| o == n))
+            .map(|(n, v)| (n.to_string(), v.clone()))
+            .collect();
+        hits.sort();
+        hits.dedup_by(|a, b| a.0 == b.0);
+        out.extend(hits);
+    }
+    out
 }
 
 /// `git`: the nearest ancestor of `cwd` (or `cwd` itself) holding `.git` (a directory, or a
@@ -286,6 +305,54 @@ mod tests {
             .unwrap()
     }
 
+    fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+    }
+
+    /// `PREFIX*` entries: sorted matches, each name once, empty values and the names muzzle
+    /// sets skipped, and `env.set` still wins.
+    #[test]
+    fn pass_prefix() {
+        let f = fixture();
+        let p = profile::parse(
+            "binary = \"/usr/bin/foo\"\n[env]\n\
+             pass = [\"TERM\", \"CC_*\", \"CC_x86*\", \"CARGO_TARGET_*\", \"X*\"]\n\
+             set = { CC_z = \"set\" }",
+        )
+        .unwrap()
+        .compile("foo")
+        .unwrap();
+        let env = vars(&[
+            ("CC_x86_64_unknown_linux_gnu", "gcc"),
+            ("CC_aarch64_unknown_linux_gnu", "aarch64-linux-gnu-gcc"),
+            ("CC_empty", ""),
+            ("CC_z", "caller"),
+            ("CC", "cc"),
+            ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", "/opt/x/ld"),
+            ("XDG_CACHE_HOME", "/elsewhere"),
+            ("XAUTHORITY", "/tmp/xauth"),
+            ("TERM", "xterm"),
+        ]);
+        let cwd = f.home.join("code/app");
+        let ctx = context(&p, 1000, &f.passwd, cwd, &env).unwrap();
+        let names: Vec<&str> = ctx.env.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "TERM",
+                "CC_aarch64_unknown_linux_gnu",
+                "CC_x86_64_unknown_linux_gnu",
+                "CC_z",
+                "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER",
+                "XAUTHORITY",
+            ]
+        );
+        let args = shell_quote(&bwrap_args(&p, &ctx).unwrap());
+        assert!(args.contains("--setenv CC_z set"), "{args}");
+        assert!(!args.contains("caller"), "{args}");
+        assert_eq!(args.matches("XDG_CACHE_HOME").count(), 1, "{args}");
+    }
+
     struct Fx {
         _d: tempfile::TempDir,
         home: PathBuf,
@@ -367,13 +434,12 @@ mod tests {
     fn xdg_outside_home_fails_closed() {
         let f = fixture();
         let cwd = f.home.join("code/app/src");
-        let env = |k: &str| (k == "XDG_CACHE_HOME").then(|| OsString::from("/var/tmp"));
-        let ctx = context(&pnpm(), 1000, &f.passwd, cwd.clone(), env).unwrap();
+        let env = vars(&[("XDG_CACHE_HOME", "/var/tmp")]);
+        let ctx = context(&pnpm(), 1000, &f.passwd, cwd.clone(), &env).unwrap();
         assert!(bwrap_args(&pnpm(), &ctx).is_err());
-        let env = |k: &str| {
-            (k == "XDG_CACHE_HOME").then(|| OsString::from(format!("{}/../x", f.home.display())))
-        };
-        let ctx = context(&pnpm(), 1000, &f.passwd, cwd, env).unwrap();
+        let up = format!("{}/../x", f.home.display());
+        let env = vars(&[("XDG_CACHE_HOME", &up)]);
+        let ctx = context(&pnpm(), 1000, &f.passwd, cwd, &env).unwrap();
         assert!(bwrap_args(&pnpm(), &ctx).is_err());
     }
 
@@ -382,15 +448,15 @@ mod tests {
     fn pnpm_argv_snapshot() {
         let f = fixture();
         let cwd = f.home.join("code/app/src");
-        let env = |k: &str| match k {
-            "TERM" => Some(OsString::from("xterm-256color")),
-            "LANG" => Some(OsString::from("en_US.UTF-8")),
-            "NO_COLOR" => Some(OsString::new()), // empty: not passed
-            "XDG_CONFIG_HOME" => Some(OsString::from("relative")), // not absolute: default
-            _ => None,
-        };
+        let env = vars(&[
+            ("TERM", "xterm-256color"),
+            ("LANG", "en_US.UTF-8"),
+            ("NO_COLOR", ""),                // empty: not passed
+            ("XDG_CONFIG_HOME", "relative"), // not absolute: default
+            ("SECRET", "x"),                 // not in env.pass
+        ]);
         let p = pnpm();
-        let ctx = context(&p, 1000, &f.passwd, cwd, env).unwrap();
+        let ctx = context(&p, 1000, &f.passwd, cwd, &env).unwrap();
         let got = shell_quote(&bwrap_args(&p, &ctx).unwrap())
             .replace(&*f.home.to_string_lossy(), "/HOME");
         let want = "--unshare-all --share-net --die-with-parent --ro-bind /usr /usr \

@@ -260,3 +260,18 @@ What changed from the plan above, and why:
   `MUZZLE_BINARY=` for that file only. A name with no profile file still filters (past
   runs of a removed profile) with a note on stderr. Parsing is `audit::log_target`; the
   lookup only parses the profiles' TOML, so it works when the binary is gone.
+
+## `env.pass` prefixes (2026-12-10)
+
+- An `env.pass` entry may end in `*`: it passes every set, non-empty variable whose name
+  starts with the prefix (`profile::pass_matches`), so a profile can pass the per-target
+  `CC_<triple>`, `CARGO_TARGET_<TRIPLE>_LINKER` and similar for cross builds. The prefix
+  must be a valid name; a bare `*` is refused. Names muzzle always sets (`HOME`, `XDG_*`)
+  never match, and are refused as exact entries. The handler now reads the whole
+  environment (`sandbox::context` takes it as a slice); matches of one entry are sorted by
+  name and each name is passed once. No change to compiled.json's format. `just bench`
+  shows no difference.
+- Not done: binding the paths a project's `.cargo/config.toml` names. The project is
+  writable from inside the sandbox, so sandboxed code could name `~/.ssh` there and read it
+  on the next run; and the handler would parse TOML on every exec. A cross toolchain goes in
+  a `[home] ro_bind_try` entry of the profile, or inside the project.

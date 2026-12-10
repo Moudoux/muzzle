@@ -81,7 +81,8 @@ impl Default for System {
 }
 
 /// The environment is cleared. `HOME` and `XDG_{DATA,CACHE,CONFIG}_HOME` are always set;
-/// `PATH` defaults to `/usr/local/bin:/usr/bin` unless `set` overrides it.
+/// `PATH` defaults to `/usr/local/bin:/usr/bin` unless `set` overrides it. A `pass` entry is
+/// a name, or a prefix ending in `*` (`CC_*`) that passes every variable starting with it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Env {
@@ -108,7 +109,19 @@ impl Default for Env {
 }
 
 pub const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin";
-const ALWAYS_SET: &[&str] = &["HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"];
+pub const ALWAYS_SET: &[&str] = &["HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"];
+
+/// Whether the environment variable `name` matches an `env.pass` entry: equal to it, or,
+/// for an entry `PREFIX*`, starting with `PREFIX`. Never matches the names muzzle sets.
+pub fn pass_matches(entry: &str, name: &str) -> bool {
+    if ALWAYS_SET.contains(&name) {
+        return false;
+    }
+    match entry.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => entry == name,
+    }
+}
 
 pub fn parse(text: &str) -> Result<ProfileFile> {
     toml::from_str(text).map_err(|e| crate::Error(e.to_string()))
@@ -192,7 +205,19 @@ impl ProfileFile {
             }
         }
         for n in &self.env.pass {
-            check_env_name(n)?;
+            if n == "*" {
+                bail!(
+                    "env.pass: a bare `*` would pass the whole environment; use a prefix such as \"CC_*\""
+                );
+            }
+            check_env_name(n.strip_suffix('*').unwrap_or(n)).map_err(|e| {
+                crate::Error(format!(
+                    "env.pass: {e}; use a name or a prefix ending in `*`"
+                ))
+            })?;
+            if ALWAYS_SET.contains(&n.as_str()) {
+                bail!("env.pass: {n} is always set by muzzle");
+            }
         }
         let mut set = BTreeMap::from([("PATH".to_string(), DEFAULT_PATH.to_string())]);
         for (k, v) in &self.env.set {
@@ -323,6 +348,10 @@ mod tests {
             "binary = \"/usr/bin/foo\"\n[system]\nro_bind_try = [\"$HOME\"]",
             "binary = \"/usr/bin/foo\"\n[env]\nset = { HOME = \"/x\" }",
             "binary = \"/usr/bin/foo\"\n[env]\npass = [\"A-B\"]",
+            "binary = \"/usr/bin/foo\"\n[env]\npass = [\"*\"]",
+            "binary = \"/usr/bin/foo\"\n[env]\npass = [\"C*_X\"]",
+            "binary = \"/usr/bin/foo\"\n[env]\npass = [\"CC_**\"]",
+            "binary = \"/usr/bin/foo\"\n[env]\npass = [\"HOME\"]",
             "binary = \"/usr/bin/foo\"\nin_container = \"maybe\"",
         ];
         for b in bad {
@@ -331,6 +360,23 @@ mod tests {
                 "accepted: {b}"
             );
         }
+    }
+
+    #[test]
+    fn pass_patterns() {
+        let p = parse("binary = \"/usr/bin/foo\"\n[env]\npass = [\"CC_*\", \"TERM\"]")
+            .unwrap()
+            .compile("x")
+            .unwrap();
+        assert_eq!(p.env_pass, ["CC_*", "TERM"]);
+        assert!(pass_matches("CC_*", "CC_aarch64_unknown_linux_gnu"));
+        assert!(pass_matches("CC_*", "CC_"));
+        assert!(!pass_matches("CC_*", "CC"));
+        assert!(!pass_matches("CC_*", "XCC_x"));
+        assert!(pass_matches("TERM", "TERM"));
+        assert!(!pass_matches("TERM", "TERMINFO"));
+        assert!(!pass_matches("X*", "XDG_CACHE_HOME"));
+        assert!(!pass_matches("H*", "HOME"));
     }
 
     #[test]

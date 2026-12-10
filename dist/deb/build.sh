@@ -20,7 +20,7 @@ for b in muzzle muzzle-handler; do
         echo "$rel/$b is missing; run \`just build\` first" >&2
         exit 2
     fi
-    if readelf -lW "$rel/$b" | grep -q INTERP; then
+    if grep -q INTERP < <(readelf -lW "$rel/$b"); then
         echo "$rel/$b is dynamically linked; the handler must be static" >&2
         exit 1
     fi

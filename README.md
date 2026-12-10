@@ -189,7 +189,12 @@ set  = { PATH = "/usr/local/bin:/usr/bin" }   # merged over the default PATH
 ```
 
 The variables `$HOME`, `$XDG_DATA_HOME`, `$XDG_CACHE_HOME`, `$XDG_CONFIG_HOME` and `$PROJECT`
-can be used in `[home]` paths and `env.set` values. `$HOME` comes from `/etc/passwd`, not
+can be used in `[home]` paths and `env.set` values. An `env.pass` entry is a name or a prefix
+ending in `*`: `pass = ["CC_*", "CARGO_TARGET_*"]` passes the per-target toolchain variables
+(`CC_aarch64_unknown_linux_gnu`, `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER`) a
+cross build needs. A bare `*` is refused, and `env.set` wins over a passed variable. A
+passed variable can name a program, but not make it visible: a linker outside `/usr` and
+the project needs its own `[home]` or `[system]` entry. `$HOME` comes from `/etc/passwd`, not
 from the environment. `XDG_*` come from the environment, with the usual defaults. Every
 `[home]` path must resolve strictly inside `$HOME`, symlinks included, or the handler
 refuses to run.

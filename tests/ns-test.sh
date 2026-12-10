@@ -111,6 +111,10 @@ cat >"$P/exe.sh" <<'EOF'
 readlink /proc/$PPID/exe
 EOF
 
+cat >"$P/env.sh" <<'EOF'
+echo "CC_aarch64=${CC_aarch64-unset} CC=${CC-unset} XCC_x=${XCC_x-unset}"
+EOF
+
 mkdir -p /etc/muzzle/profiles
 cp "$repo/templates/pnpm.toml" /etc/muzzle/profiles/pnpm.toml
 
@@ -306,6 +310,19 @@ sed -i 's/^in_container = .*/in_container = "sandbox"/' /etc/muzzle/profiles/pnp
 t "in_container = sandbox" 0 "home-hidden" nest pnpm run probe
 sed -i 's/^in_container = .*/in_container = "passthrough"/' /etc/muzzle/profiles/pnpm.toml
 "$M" --handler "$H" -q apply
+
+echo "env.pass prefixes"
+envrun() { env CC_aarch64=gcc-a CC=cc XCC_x=x pnpm exec sh ./env.sh; }
+t "without a prefix entry: nothing passed" 0 "^CC_aarch64=unset CC=unset XCC_x=unset$" envrun
+cp /etc/muzzle/profiles/pnpm.toml "$S/pnpm.toml.bak"
+sed -i 's/^pass = \[/pass = ["CC_*", /' /etc/muzzle/profiles/pnpm.toml
+"$M" --handler "$H" -q apply
+t "CC_* passes CC_aarch64 only" 0 "^CC_aarch64=gcc-a CC=unset XCC_x=unset$" envrun
+sed -i 's/^pass = \[/pass = ["*", /' /etc/muzzle/profiles/pnpm.toml
+t "a bare * is refused" 1 "warning: skipping profile pnpm: .*env.pass: a bare" "$M" --handler "$H" check
+cat "$S/pnpm.toml.bak" >/etc/muzzle/profiles/pnpm.toml
+"$M" --handler "$H" -q apply
+t "restored: nothing passed" 0 "^CC_aarch64=unset CC=unset XCC_x=unset$" envrun
 
 echo "upgrades and removal"
 touch "$H"
